@@ -15,6 +15,7 @@
   "minSmartWalletDepositSol": 0.1,
   "maxEntryPriceMovePct": 10,
   "walletSignalCooldownSec": 15,
+  "inrangeentry": true,
   "maxPendingWalletTransactions": 1000,
   "walletGroups": {},
   "copyCloseEnabled": true,

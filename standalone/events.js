@@ -157,9 +157,11 @@ export async function transactionEntries(tx, signature, wallet, options, snapsho
   }
   const out = [];
   const quotes = new Set(Object.values(config.tokens));
+  const requireInRange = options?.inrangeentry !== false;
   for (const d of deposits.values()) {
     const p = await snapshot(d.position, wallet, d.pool, tx.slot);
-    if (!p?.inRange) continue;
+    if (!p || !(BigInt(p.shares ?? 0) > 0n)) continue;
+    if (requireInRange && !p.inRange) continue;
     const xQuote = quotes.has(p.xMint), yQuote = quotes.has(p.yMint);
     if (xQuote === yQuote) continue;
     const mint = xQuote ? p.yMint : p.xMint;
@@ -171,9 +173,11 @@ export async function transactionEntries(tx, signature, wallet, options, snapsho
   }
   return out;
 }
-export async function exposureStillPresent(event) {
-  const p = await positionSnapshot(event.position, event.wallet, event.pool, event.slot);
-  return !!p?.inRange && (p.xMint === event.mint || p.yMint === event.mint) && BigInt(p.shares) * 2n >= BigInt(event.shares);
+export async function exposureStillPresent(event, options = config.standalone, snapshot = positionSnapshot) {
+  const p = await snapshot(event.position, event.wallet, event.pool, event.slot);
+  if (!p || !(BigInt(p.shares ?? 0) > 0n)) return false;
+  if (options?.inrangeentry !== false && !p.inRange) return false;
+  return (p.xMint === event.mint || p.yMint === event.mint) && BigInt(p.shares) * 2n >= BigInt(event.shares);
 }
 
 /**

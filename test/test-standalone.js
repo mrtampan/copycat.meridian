@@ -9,7 +9,7 @@ import path from "node:path";
 import bs58 from "bs58";
 import { config } from "../config.js";
 import { MonitorStore, qualifyingEvents, acceptEvents, finishSignal } from "../standalone/store.js";
-import { decodeEvents, transactionEntries } from "../standalone/events.js";
+import { decodeEvents, transactionEntries, exposureStillPresent } from "../standalone/events.js";
 import { aggregateTokenAccounts } from "../standalone/balances.js";
 import { rejectToken, rejectPool } from "../standalone/screening.js";
 import { withWalletLock } from "../standalone/transactions.js";
@@ -195,6 +195,17 @@ console.log("\n[4] transactionEntries — rebalances, ownership, quote side, dus
 
   const tokenOnly = async () => ({ shares: "1000", xMint: MINT, yMint: "Othr111111111111111111111111111111111111111", lower: 50, upper: 90, active: 60, inRange: true });
   check("token-only (inventory) pair filtered", (await transactionEntries(tx(), "sig", W1, options, tokenOnly, coder, now)).length === 0);
+
+  const outOfRangeSnap = async () => ({ shares: "1000", xMint: MINT, yMint: config.tokens.SOL, lower: 50, upper: 90, active: 95, inRange: false });
+  const emptyOutOfRangeSnap = async () => ({ shares: "0", xMint: MINT, yMint: config.tokens.SOL, lower: 50, upper: 90, active: 95, inRange: false });
+  check("out-of-range deposit filtered when inrangeentry is true (default)", (await transactionEntries(tx(), "sig", W1, options, outOfRangeSnap, coder, now)).length === 0);
+  check("out-of-range deposit allowed when inrangeentry is false", (await transactionEntries(tx(), "sig", W1, { ...options, inrangeentry: false }, outOfRangeSnap, coder, now)).length === 1);
+  check("zero-shares position still rejected when inrangeentry is false", (await transactionEntries(tx(), "sig", W1, { ...options, inrangeentry: false }, emptyOutOfRangeSnap, coder, now)).length === 0);
+
+  const mockEvent = { position: "pos1", wallet: W1, pool: POOL_A, mint: MINT, slot: 500, shares: "1000" };
+  check("exposureStillPresent rejects out-of-range when inrangeentry is true", (await exposureStillPresent(mockEvent, { inrangeentry: true }, outOfRangeSnap)) === false);
+  check("exposureStillPresent allows out-of-range when inrangeentry is false", (await exposureStillPresent(mockEvent, { inrangeentry: false }, outOfRangeSnap)) === true);
+  check("exposureStillPresent rejects zero shares even when inrangeentry is false", (await exposureStillPresent(mockEvent, { inrangeentry: false }, emptyOutOfRangeSnap)) === false);
 }
 
 // ─── Balances ────────────────────────────────────────────────────────────────

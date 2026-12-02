@@ -41,6 +41,7 @@ const SECTIONS = [
       { k: "minSmartWalletDepositSol", path: ["standalone", "minDepositSol"], type: "float", min: 0, max: 1000, unit: "SOL" },
       { k: "maxEntryPriceMovePct", path: ["standalone", "maxPriceMovePct"], type: "float", min: 0.1, max: 100, unit: "%" },
       { k: "walletSignalCooldownSec", path: ["standalone", "cooldownSec"], type: "int", min: 0, max: 86400, unit: "s" },
+      { k: "inrangeentry", path: ["standalone", "inrangeentry"], type: "bool" },
     ],
   },
   {

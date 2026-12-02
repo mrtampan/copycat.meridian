@@ -61,6 +61,7 @@ export const config = {
     minDepositSol: u.minSmartWalletDepositSol ?? 0.1,
     maxPriceMovePct: u.maxEntryPriceMovePct ?? 5,
     cooldownSec: u.walletSignalCooldownSec ?? 300,
+    inrangeentry: u.inrangeentry ?? true,
     maxPendingTransactions: u.maxPendingWalletTransactions ?? 1000,
     walletGroups: u.walletGroups ?? {},
   },
