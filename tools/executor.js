@@ -6,6 +6,7 @@ import { config, MIN_SAFE_BINS_BELOW } from "../config.js";
 import { addPoolNote } from "../pool-memory.js";
 import { log, logAction } from "../logger.js";
 import { notifyDeploy, notifyClose, notifySwap } from "../telegram.js";
+import { trackDryRunPosition, recordDryRunClose } from "../state.js";
 const POOL_DISCOVERY_BASE = "https://pool-discovery-api.datapi.meteora.ag";
 const MIN_VOLATILITY_TIMEFRAME = "30m";
 const TIMEFRAME_MINUTES = { "5m": 5, "30m": 30, "1h": 60, "2h": 120, "4h": 240, "12h": 720, "24h": 1440 };
@@ -262,25 +263,62 @@ async function executeToolUnlocked(name, args) {
     if (success) {
       if (name === "swap_token" && result.tx && !result.dry_run && !args.silent_notify) {
         notifySwap({ inputSymbol: args.input_mint?.slice(0, 8), outputSymbol: args.output_mint === "So11111111111111111111111111111111111111112" || args.output_mint === "SOL" ? "SOL" : args.output_mint?.slice(0, 8), amountIn: result.amount_in, amountOut: result.amount_out, tx: result.tx }).catch(() => {});
-      } else if (name === "deploy_position" && !result.dry_run && !args.silent_notify) {
-        notifyDeploy({ pair: result.pool_name || args.pool_name || args.pool_address?.slice(0, 8), amountSol: args.amount_y ?? args.amount_sol ?? 0, position: result.position, tx: result.txs?.[0] ?? result.tx, priceRange: result.price_range, rangeCoverage: result.range_coverage, binStep: result.bin_step, baseFee: result.base_fee }).catch(() => {});
+      } else if (name === "deploy_position") {
+        if (result.dry_run) {
+          trackDryRunPosition({
+            position: result.shadow_position || `shadow_${(result.pool || args.pool_address || "pool").slice(0, 8)}_${Date.now()}`,
+            pool: result.pool || args.pool_address || null,
+            pool_name: result.pool_name || args.pool_name || null,
+            mint: result.base_mint || args.base_mint || null,
+            strategy: result.strategy || args.strategy || null,
+            bin_range: result.bin_range || {},
+            amount_sol: result.amount_y ?? args.amount_y ?? args.amount_sol ?? null,
+            amount_x: args.amount_x ?? 0,
+            active_bin: result.bin_range?.active ?? null,
+            bin_step: result.bin_step ?? args.bin_step ?? null,
+            volatility: args.volatility ?? null,
+            fee_tvl_ratio: args.fee_tvl_ratio ?? null,
+            organic_score: args.organic_score ?? null,
+            initial_value_usd: args.initial_value_usd ?? null,
+            entry_price: args.entry_price ?? result.range_coverage?.active_price ?? null,
+            price_range: result.price_range ?? null,
+            range_coverage: result.range_coverage ?? null,
+            base_fee: result.base_fee ?? null,
+            entry_mcap: args.entry_mcap ?? null,
+            entry_tvl: args.entry_tvl ?? null,
+            entry_volume: args.entry_volume ?? null,
+            entry_holders: args.entry_holders ?? null,
+            copied_from: args.copied_from ?? null,
+            simulated_capital: Boolean(args.simulated_capital),
+          });
+        } else if (!args.silent_notify) {
+          notifyDeploy({ pair: result.pool_name || args.pool_name || args.pool_address?.slice(0, 8), amountSol: args.amount_y ?? args.amount_sol ?? 0, position: result.position, tx: result.txs?.[0] ?? result.tx, priceRange: result.price_range, rangeCoverage: result.range_coverage, binStep: result.bin_step, baseFee: result.base_fee }).catch(() => {});
+        }
       } else if (name === "close_position") {
-        if (!result.dry_run && !args.silent_notify) {
-          notifyClose({ pair: result.pool_name || args.position_address?.slice(0, 8), pnlUsd: result.pnl_usd ?? 0, pnlPct: result.pnl_pct ?? 0, tx: result.close_txs?.[0] ?? result.txs?.[0], reason: args.reason, solMode: !!config.management.solMode }).catch(() => {});
-        }
-        // Note low-yield closes in pool memory so screener avoids redeploying
-        if (!result.dry_run && args.reason && args.reason.toLowerCase().includes("yield")) {
-          const poolAddr = result.pool || args.pool_address;
-          if (poolAddr) addPoolNote({ pool_address: poolAddr, note: `Closed: low yield (fee/TVL below threshold) at ${new Date().toISOString().slice(0,10)}` }).catch?.(() => {});
-        }
-        // Auto-swap base token back to SOL unless user said to hold (retried).
-        if (!result.dry_run && !args.skip_swap && result.base_mint) {
-          const { swapped, result: swapResult } = await swapBaseToSolWithRetry(result.base_mint, "after close");
-          if (swapped) {
-            // Tell the model the swap already happened so it doesn't call swap_token again
-            result.auto_swapped = true;
-            result.auto_swap_note = `Base token already auto-swapped back to SOL (${result.base_mint.slice(0, 8)} → SOL). Do NOT call swap_token again.`;
-            if (swapResult?.amount_out) result.sol_received = swapResult.amount_out;
+        if (result.dry_run) {
+          recordDryRunClose(result.would_close || args.position_address, {
+            reason: args.reason || result.reason || "dry-run close",
+            pool: result.pool || args.pool_address || null,
+            pool_name: result.pool_name || args.pool_name || null,
+          });
+        } else {
+          if (!args.silent_notify) {
+            notifyClose({ pair: result.pool_name || args.position_address?.slice(0, 8), pnlUsd: result.pnl_usd ?? 0, pnlPct: result.pnl_pct ?? 0, tx: result.close_txs?.[0] ?? result.txs?.[0], reason: args.reason, solMode: !!config.management.solMode }).catch(() => {});
+          }
+          // Note low-yield closes in pool memory so screener avoids redeploying
+          if (args.reason && args.reason.toLowerCase().includes("yield")) {
+            const poolAddr = result.pool || args.pool_address;
+            if (poolAddr) addPoolNote({ pool_address: poolAddr, note: `Closed: low yield (fee/TVL below threshold) at ${new Date().toISOString().slice(0,10)}` }).catch?.(() => {});
+          }
+          // Auto-swap base token back to SOL unless user said to hold (retried).
+          if (!args.skip_swap && result.base_mint) {
+            const { swapped, result: swapResult } = await swapBaseToSolWithRetry(result.base_mint, "after close");
+            if (swapped) {
+              // Tell the model the swap already happened so it doesn't call swap_token again
+              result.auto_swapped = true;
+              result.auto_swap_note = `Base token already auto-swapped back to SOL (${result.base_mint.slice(0, 8)} → SOL). Do NOT call swap_token again.`;
+              if (swapResult?.amount_out) result.sol_received = swapResult.amount_out;
+            }
           }
         }
       } else if (name === "claim_fees" && config.management.autoSwapAfterClaim && result.base_mint) {

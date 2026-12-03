@@ -17,6 +17,13 @@ import {
 import { WalletMonitor } from '../standalone/monitor.js';
 import { matchCopiedPosition, processCopyExit } from '../standalone/runtime.js';
 import { parseRpcList, normalizeRpcEndpoints } from '../standalone/rpc.js';
+import {
+  trackDryRunPosition,
+  recordDryRunClose,
+  getDryRunPositions,
+  getDryRunPosition,
+  markDryRunCopiedSourceClosed,
+} from '../state.js';
 
 const DLMM = 'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo';
 const MINT = 'Mint111111111111111111111111111111111111111';
@@ -146,6 +153,8 @@ test('shadow addLiquidity -> removeLiquidity closes shadow position, notifies, a
       copyConfig: { closeEnabled: true, closeMode: 'any', closeOnPartial: false, closeOnRebalance: false, allowReentryAfterClose: true },
       poolDetail: async () => ({ pool_price: 1.1 }),
       notifyShadowClose: async payload => { notifications.push(payload); },
+      markDryRunCopiedSourceClosed: () => ({ matched: true, allClosed: true }),
+      recordDryRunClose: () => null,
     });
 
     assert.equal(fullRes.action, 'shadow_closed');
@@ -189,14 +198,14 @@ test('copyCloseMode="all" waits for every copied wallet to exit before closing',
 
     const first = await processCopyExit(
       { wallet: W1, position: POS_T1, pool: POOL_A, signature: 'sig1', isFullClose: true, isRebalance: false },
-      { store, shadow: true, walletName: 'W1', copyConfig: { closeEnabled: true, closeMode: 'all' }, notifyShadowClose: async () => {} },
+      { store, shadow: true, walletName: 'W1', copyConfig: { closeEnabled: true, closeMode: 'all' }, notifyShadowClose: async () => {}, markDryRunCopiedSourceClosed: () => ({ matched: true, allClosed: false }), recordDryRunClose: () => null },
     );
     assert.equal(first.action, 'waiting_all');
     assert.equal(getOpenShadowPositions(store).length, 1);
 
     const second = await processCopyExit(
       { wallet: W2, position: POS_T2, pool: POOL_A, signature: 'sig2', isFullClose: true, isRebalance: false },
-      { store, shadow: true, walletName: 'W2', copyConfig: { closeEnabled: true, closeMode: 'all' }, notifyShadowClose: async () => {} },
+      { store, shadow: true, walletName: 'W2', copyConfig: { closeEnabled: true, closeMode: 'all' }, notifyShadowClose: async () => {}, markDryRunCopiedSourceClosed: () => ({ matched: true, allClosed: true }), recordDryRunClose: () => null },
     );
     assert.equal(second.action, 'shadow_closed');
     assert.equal(getOpenShadowPositions(store).length, 0);
@@ -296,4 +305,102 @@ test('RPC helpers support PublicNode, Chainstack, comma-separated fallbacks, and
     normalizeRpcEndpoints('wss://solana-rpc.publicnode.com'),
     { httpUrl: 'https://solana-rpc.publicnode.com', wsUrl: 'wss://solana-rpc.publicnode.com' },
   );
+});
+
+test('state-dryrun.json helpers track shadow/dry-run open and close positions', async () => {
+  const dryRunFile = path.join(os.tmpdir(), `state-dryrun-${Date.now()}.json`);
+  const storeFile = path.join(os.tmpdir(), `copy-lp-dryrun-store-${Date.now()}.json`);
+  try {
+    const opened = trackDryRunPosition({
+      position: 'shadow_Po01_100',
+      pool: POOL_A,
+      pool_name: 'TOKEN/SOL',
+      mint: MINT,
+      strategy: 'bid_ask',
+      bin_range: { min: -70, max: 0, active: 0 },
+      amount_sol: 0.5,
+      entry_price: 1.0,
+      copied_from: [
+        { wallet: W1, position: POS_T1, pool: POOL_A, mint: MINT, closed: false },
+        { wallet: W2, position: POS_T2, pool: POOL_A, mint: MINT, closed: false },
+      ],
+      simulated_capital: true,
+    }, dryRunFile);
+
+    assert.equal(opened.position, 'shadow_Po01_100');
+    assert.equal(opened.closed, false);
+    assert.equal(opened.dry_run, true);
+    assert.equal(getDryRunPositions(true, dryRunFile).length, 1);
+
+    // Partial copy source close via processCopyExit in "all" mode
+    const store = new MonitorStore(storeFile);
+    recordShadowOpen(store, {
+      id: 'shadow_Po01_100',
+      pool: POOL_A,
+      poolName: 'TOKEN/SOL',
+      pair: 'TOKEN/SOL',
+      mint: MINT,
+      strategy: 'bid_ask',
+      binsBelow: 69,
+      amountSol: 0.5,
+      entryPrice: 1.0,
+      entryAt: Date.now() - 60_000,
+      copiedFrom: [
+        { wallet: W1, position: POS_T1, pool: POOL_A, mint: MINT, closed: false },
+        { wallet: W2, position: POS_T2, pool: POOL_A, mint: MINT, closed: false },
+      ],
+    });
+
+    const firstExit = await processCopyExit(
+      { wallet: W1, position: POS_T1, pool: POOL_A, signature: 'sigW1Close', isFullClose: true, isRebalance: false },
+      {
+        store,
+        shadow: true,
+        walletName: 'W1',
+        copyConfig: { closeEnabled: true, closeMode: 'all' },
+        notifyShadowClose: async () => {},
+        markDryRunCopiedSourceClosed: (id, src) => markDryRunCopiedSourceClosed(id, src, dryRunFile),
+        recordDryRunClose: (id, opts) => recordDryRunClose(id, opts, dryRunFile),
+      },
+    );
+    assert.equal(firstExit.action, 'waiting_all');
+    assert.equal(getDryRunPosition('shadow_Po01_100', dryRunFile).copied_from[0].closed, true);
+    assert.equal(getDryRunPosition('shadow_Po01_100', dryRunFile).closed, false);
+
+    const secondExit = await processCopyExit(
+      { wallet: W2, position: POS_T2, pool: POOL_A, signature: 'sigW2Close', isFullClose: true, isRebalance: false },
+      {
+        store,
+        shadow: true,
+        walletName: 'W2',
+        copyConfig: { closeEnabled: true, closeMode: 'all' },
+        poolDetail: async () => ({ pool_price: 1.25 }),
+        notifyShadowClose: async () => {},
+        markDryRunCopiedSourceClosed: (id, src) => markDryRunCopiedSourceClosed(id, src, dryRunFile),
+        recordDryRunClose: (id, opts) => recordDryRunClose(id, opts, dryRunFile),
+      },
+    );
+    assert.equal(secondExit.action, 'shadow_closed');
+    assert.equal(getDryRunPositions(true, dryRunFile).length, 0);
+    assert.equal(getDryRunPositions(false, dryRunFile).length, 1);
+
+    const closed = getDryRunPosition('shadow_Po01_100', dryRunFile);
+    assert.equal(closed.closed, true);
+    assert.equal(closed.close_trigger_tx, 'sigW2Close');
+    assert.equal(closed.close_trigger_wallet, W2);
+    assert.equal(closed.exit_price, 1.25);
+    assert.equal(Math.round(closed.est_pnl_pct), 25);
+
+    // Idempotent double-close returns null
+    assert.equal(recordDryRunClose('shadow_Po01_100', { reason: 'duplicate' }, dryRunFile), null);
+
+    // Persisted JSON has positions and recentEvents
+    const raw = JSON.parse(fs.readFileSync(dryRunFile, 'utf8'));
+    assert.equal(raw.recentEvents.length, 2);
+    assert.equal(raw.recentEvents[0].action, 'deploy');
+    assert.equal(raw.recentEvents[1].action, 'close');
+  } finally {
+    fs.rmSync(dryRunFile, { force: true });
+    fs.rmSync(storeFile, { force: true });
+  }
 });

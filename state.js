@@ -13,6 +13,7 @@ import { log } from "./logger.js";
 import { repoPath } from "./repo-root.js";
 
 const STATE_FILE = repoPath("state.json");
+const DRYRUN_STATE_FILE = repoPath("state-dryrun.json");
 
 const MAX_RECENT_EVENTS = 20;
 const MAX_INSTRUCTION_LENGTH = 280;
@@ -28,24 +29,27 @@ function sanitizeStoredText(text, maxLen = MAX_INSTRUCTION_LENGTH) {
   return cleaned || null;
 }
 
-function load() {
-  if (!fs.existsSync(STATE_FILE)) {
+function load(file = STATE_FILE) {
+  if (!fs.existsSync(file)) {
     return { positions: {}, recentEvents: [], lastUpdated: null };
   }
   try {
-    return JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed.positions || typeof parsed.positions !== "object") parsed.positions = {};
+    if (!Array.isArray(parsed.recentEvents)) parsed.recentEvents = [];
+    return parsed;
   } catch (err) {
-    log("state_error", `Failed to read state.json: ${err.message}`);
-    return { positions: {}, lastUpdated: null };
+    log("state_error", `Failed to read ${file}: ${err.message}`);
+    return { positions: {}, recentEvents: [], lastUpdated: null };
   }
 }
 
-function save(state) {
+function save(state, file = STATE_FILE) {
   try {
     state.lastUpdated = new Date().toISOString();
-    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+    fs.writeFileSync(file, JSON.stringify(state, null, 2));
   } catch (err) {
-    log("state_error", `Failed to write state.json: ${err.message}`);
+    log("state_error", `Failed to write ${file}: ${err.message}`);
   }
 }
 
@@ -319,12 +323,8 @@ export function getTrackedPosition(position_address) {
   return state.positions[position_address] || null;
 }
 
-/**
- * Mark a copied source wallet/position as closed on a tracked position.
- * Returns { matched, allClosed } so callers can enforce "any" vs "all" copy-close modes.
- */
-export function markCopiedSourceClosed(position_address, { wallet, position: targetPosition = null, pool = null, signature = null } = {}) {
-  const state = load();
+function markCopiedSourceClosedInFile(file, position_address, { wallet, position: targetPosition = null, pool = null, signature = null } = {}) {
+  const state = load(file);
   const pos = state.positions[position_address];
   if (!pos || pos.closed || !Array.isArray(pos.copied_from) || pos.copied_from.length === 0) {
     return { matched: false, allClosed: false };
@@ -343,9 +343,17 @@ export function markCopiedSourceClosed(position_address, { wallet, position: tar
       }
     }
   }
-  if (matched) save(state);
+  if (matched) save(state, file);
   const allClosed = pos.copied_from.every((s) => !!s.closed);
   return { matched, allClosed };
+}
+
+/**
+ * Mark a copied source wallet/position as closed on a tracked position.
+ * Returns { matched, allClosed } so callers can enforce "any" vs "all" copy-close modes.
+ */
+export function markCopiedSourceClosed(position_address, source = {}) {
+  return markCopiedSourceClosedInFile(STATE_FILE, position_address, source);
 }
 
 /**
@@ -516,4 +524,157 @@ export function syncOpenPositions(active_addresses) {
   }
 
   if (changed) save(state);
+}
+
+// ─── Dry-Run / Shadow State (state-dryrun.json) ─────────────────
+
+/**
+ * Record an open shadow/dry-run position in state-dryrun.json.
+ */
+export function trackDryRunPosition({
+  position,
+  pool,
+  pool_name = null,
+  mint = null,
+  strategy = null,
+  bin_range = {},
+  amount_sol = null,
+  amount_x = 0,
+  active_bin = null,
+  bin_step = null,
+  volatility = null,
+  fee_tvl_ratio = null,
+  organic_score = null,
+  initial_value_usd = null,
+  entry_price = null,
+  price_range = null,
+  range_coverage = null,
+  base_fee = null,
+  entry_mcap = null,
+  entry_tvl = null,
+  entry_volume = null,
+  entry_holders = null,
+  copied_from = null,
+  simulated_capital = false,
+}, file = DRYRUN_STATE_FILE) {
+  if (!position) return null;
+  const state = load(file);
+  const record = {
+    position,
+    pool: pool || null,
+    pool_name: pool_name || null,
+    mint: mint || null,
+    strategy,
+    bin_range,
+    amount_sol,
+    amount_x,
+    active_bin_at_deploy: active_bin ?? bin_range?.active ?? null,
+    bin_step,
+    volatility,
+    fee_tvl_ratio,
+    organic_score,
+    initial_value_usd,
+    entry_price: entry_price ?? range_coverage?.active_price ?? null,
+    price_range,
+    range_coverage,
+    base_fee,
+    entry_mcap,
+    entry_tvl,
+    entry_volume,
+    entry_holders,
+    copied_from: Array.isArray(copied_from) ? copied_from : null,
+    simulated_capital: Boolean(simulated_capital),
+    dry_run: true,
+    deployed_at: new Date().toISOString(),
+    closed: false,
+    closed_at: null,
+    close_reason: null,
+    close_trigger_tx: null,
+    close_trigger_wallet: null,
+    exit_price: null,
+    est_pnl_pct: null,
+    notes: [],
+  };
+  state.positions[position] = record;
+  pushEvent(state, { action: "deploy", dry_run: true, position, pool_name: pool_name || pool || position });
+  save(state, file);
+  log("state_dryrun", `Tracked shadow/dry-run open position: ${position} in pool ${pool || "?"}`);
+  return record;
+}
+
+/**
+ * Record a closed shadow/dry-run position in state-dryrun.json.
+ */
+export function recordDryRunClose(position_address, {
+  reason = "dry-run close",
+  trigger_tx = null,
+  trigger_wallet = null,
+  exit_price = null,
+  est_pnl_pct = null,
+  pool = null,
+  pool_name = null,
+} = {}, file = DRYRUN_STATE_FILE) {
+  if (!position_address) return null;
+  const state = load(file);
+  let pos = state.positions[position_address];
+  if (pos?.closed) return null;
+
+  const closedAt = new Date().toISOString();
+  if (!pos) {
+    pos = {
+      position: position_address,
+      pool: pool || null,
+      pool_name: pool_name || null,
+      dry_run: true,
+      deployed_at: null,
+      notes: [],
+    };
+    state.positions[position_address] = pos;
+  }
+
+  if (!Array.isArray(pos.notes)) pos.notes = [];
+  pos.closed = true;
+  pos.closed_at = closedAt;
+  pos.close_reason = reason;
+  pos.close_trigger_tx = trigger_tx;
+  pos.close_trigger_wallet = trigger_wallet;
+  pos.exit_price = exit_price;
+  pos.est_pnl_pct = est_pnl_pct;
+  pos.notes.push(`Closed at ${closedAt}: ${reason}`);
+
+  pushEvent(state, {
+    action: "close",
+    dry_run: true,
+    position: position_address,
+    pool_name: pos.pool_name || pos.pool || pool_name || pool || position_address,
+    reason,
+    est_pnl_pct,
+  });
+  save(state, file);
+  log("state_dryrun", `Shadow/dry-run position ${position_address} marked closed: ${reason}`);
+  return pos;
+}
+
+/**
+ * Get all tracked shadow/dry-run positions from state-dryrun.json.
+ */
+export function getDryRunPositions(openOnly = false, file = DRYRUN_STATE_FILE) {
+  const state = load(file);
+  const all = Object.values(state.positions);
+  return openOnly ? all.filter((p) => !p.closed) : all;
+}
+
+/**
+ * Get a single tracked shadow/dry-run position from state-dryrun.json.
+ */
+export function getDryRunPosition(position_address, file = DRYRUN_STATE_FILE) {
+  const state = load(file);
+  return state.positions[position_address] || null;
+}
+
+/**
+ * Mark a copied source wallet/position as closed on a tracked dry-run position.
+ */
+export function markDryRunCopiedSourceClosed(position_address, source = {}, file = DRYRUN_STATE_FILE) {
+  return markCopiedSourceClosedInFile(file, position_address, source);
 }

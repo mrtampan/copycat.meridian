@@ -18,6 +18,7 @@ gmgn-config.json
 
 # Runtime state (position tracking, lessons — user-specific)
 state.json
+state-dryrun.json
 lessons.json
 smart-wallets.json
 pool-memory.json

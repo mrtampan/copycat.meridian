@@ -36,6 +36,8 @@ import { getWalletBalances } from "../tools/wallet.js";
 import {
   getTrackedPositions,
   markCopiedSourceClosed,
+  recordDryRunClose,
+  markDryRunCopiedSourceClosed,
   confirmPeak,
   updatePnlAndCheckExits,
   registerExitSignal,
@@ -275,6 +277,8 @@ async function attemptEntry(signal) {
     amount_y: amountY,
     bins_below: binsBelow,
     copied_from: copiedFrom,
+    entry_price: Number(pool.pool_price) || null,
+    simulated_capital: simulatedCapital,
     silent_notify: shadow,
     before_submit: async () => {
       // Gate only the first transaction of the sequence. Once creation has
@@ -441,6 +445,8 @@ export async function processCopyExit(exitEvent, deps = {}) {
     if (!matches.length) return { action: "no_match" };
 
     const closedIds = [];
+    const markDryRunFn = deps.markDryRunCopiedSourceClosed ?? markDryRunCopiedSourceClosed;
+    const recordDryRunCloseFn = deps.recordDryRunClose ?? recordDryRunClose;
     for (const sp of matches) {
       for (const src of sp.copiedFrom || []) {
         if (src.wallet === exitEvent.wallet && (src.position === exitEvent.position || (exitEvent.pool && src.pool === exitEvent.pool))) {
@@ -449,6 +455,12 @@ export async function processCopyExit(exitEvent, deps = {}) {
           src.closeSignature = exitEvent.signature;
         }
       }
+      markDryRunFn(sp.id, {
+        wallet: exitEvent.wallet,
+        position: exitEvent.position,
+        pool: exitEvent.pool,
+        signature: exitEvent.signature,
+      });
       const allClosed = (sp.copiedFrom || []).every(s => !!s.closed);
       if (closeMode === "all" && !allClosed) {
         activeStore.save();
@@ -475,6 +487,15 @@ export async function processCopyExit(exitEvent, deps = {}) {
         triggerWallet: exitEvent.wallet,
         exitPrice,
         estPnlPct,
+      });
+      recordDryRunCloseFn(sp.id, {
+        reason,
+        trigger_tx: exitEvent.signature,
+        trigger_wallet: exitEvent.wallet,
+        exit_price: exitPrice,
+        est_pnl_pct: estPnlPct,
+        pool: sp.pool,
+        pool_name: sp.poolName || sp.pair,
       });
       if (copyCfg.allowReentryAfterClose && sp.mint) clearClosedAttempt(activeStore, sp.mint);
       closedIds.push(sp.id);
