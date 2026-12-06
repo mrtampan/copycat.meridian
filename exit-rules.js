@@ -6,7 +6,7 @@ import { getTrackedPosition } from "./state.js";
 
 /**
  * Rule-based close decision for a position (stop loss, take profit, range
- * exhaustion, low yield). Returns { action: "CLOSE", rule, reason } or null.
+ * exhaustion, low yield, fast position). Returns { action: "CLOSE", rule, reason } or null.
  */
 export function getDeterministicCloseRule(position, managementConfig) {
   const tracked = getTrackedPosition(position.position);
@@ -49,6 +49,22 @@ export function getDeterministicCloseRule(position, managementConfig) {
     (position.age_minutes ?? 0) >= 60
   ) {
     return { action: "CLOSE", rule: 5, reason: "low yield" };
+  }
+  const deployedMs = tracked?.deployed_at ? new Date(tracked.deployed_at).getTime() : NaN;
+  const ageMinutes = position.age_minutes != null
+    ? position.age_minutes
+    : (Number.isFinite(deployedMs) ? Math.floor((Date.now() - deployedMs) / 60000) : null);
+  const fastWaitMinutes = managementConfig.fastPositionWaitMinutes != null
+    ? Number(managementConfig.fastPositionWaitMinutes)
+    : NaN;
+  if (
+    managementConfig.fastPosition === true &&
+    Number.isFinite(fastWaitMinutes) &&
+    fastWaitMinutes >= 0 &&
+    ageMinutes != null &&
+    ageMinutes >= fastWaitMinutes
+  ) {
+    return { action: "CLOSE", rule: 6, reason: "fast position" };
   }
   return null;
 }

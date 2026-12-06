@@ -276,6 +276,11 @@ console.log("\n[8] deterministic rules");
   check("take profit closes", getDeterministicCloseRule(pos({ pnl_pct: 10 }), mgmt)?.rule === 2);
   check("pumped far above range closes", getDeterministicCloseRule(pos({ active_bin: 130 }), mgmt)?.rule === 3);
   check("suspect PnL never closes on PnL rules", getDeterministicCloseRule(pos({ pnl_pct: -95, pnl_pct_suspicious: true }), mgmt) === null);
+  check("fast position disabled does not close on age", getDeterministicCloseRule(pos({ age_minutes: 120 }), { ...mgmt, fastPosition: false, fastPositionWaitMinutes: 60 }) === null);
+  check("fast position below wait minutes does not close", getDeterministicCloseRule(pos({ age_minutes: 59 }), { ...mgmt, fastPosition: true, fastPositionWaitMinutes: 60 }) === null);
+  check("fast position at or above wait minutes closes", getDeterministicCloseRule(pos({ age_minutes: 60 }), { ...mgmt, fastPosition: true, fastPositionWaitMinutes: 60 })?.rule === 6);
+  check("fast position above wait minutes closes", getDeterministicCloseRule(pos({ age_minutes: 61 }), { ...mgmt, fastPosition: true, fastPositionWaitMinutes: 60 })?.rule === 6);
+  check("fast position ignores unknown age", getDeterministicCloseRule(pos({ age_minutes: null }), { ...mgmt, fastPosition: true, fastPositionWaitMinutes: 0 }) === null);
 
   const lo = config.strategy.minBinsBelow, hi = config.strategy.maxBinsBelow;
   const tiny = computeBinsBelow(0.01), mid = computeBinsBelow(2.5), huge = computeBinsBelow(50);

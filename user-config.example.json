@@ -87,5 +87,7 @@
   "pnlPollIntervalSec": 3,
   "pnlConfirmTicks": 2,
   "pnlRpcUrl": "",
-  "pnlDepositCacheTtlSec": 300
+  "pnlDepositCacheTtlSec": 300,
+  "fastPosition": true,
+  "fastPositionWaitMinutes": 60
 }
